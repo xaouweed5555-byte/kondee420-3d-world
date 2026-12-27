@@ -134,26 +134,34 @@ function searchServerCatalog(
   return [...picked.values()].slice(0, 16);
 }
 
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+const GEMINI_MODELS: Array<{ id: string; useLowThinking: boolean; timeoutMs: number }> = [
+  { id: 'gemini-3.8-flash', useLowThinking: true, timeoutMs: 5200 },
+  { id: 'gemini-3.5-flash-lite', useLowThinking: false, timeoutMs: 8000 }
+];
 
 async function callGeminiConsultant(apiKey: string, systemInstruction: string, userPrompt: string): Promise<string | null> {
-  for (const model of GEMINI_MODELS) {
+  for (const m of GEMINI_MODELS) {
     try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.45,
+        maxOutputTokens: 900
+      };
+      if (m.useLowThinking) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+      }
       const gRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${m.id}:generateContent`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-goog-api-key': apiKey
           },
+          signal: AbortSignal.timeout(m.timeoutMs),
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemInstruction }] },
             contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-            generationConfig: {
-              temperature: 0.45,
-              maxOutputTokens: 900
-            }
+            generationConfig
           })
         }
       );
@@ -171,7 +179,7 @@ async function callGeminiConsultant(apiKey: string, systemInstruction: string, u
         .trim();
       if (text) return text;
     } catch {
-      // Try next fallback model
+      // Try next fast fallback model immediately
     }
   }
   return null;
