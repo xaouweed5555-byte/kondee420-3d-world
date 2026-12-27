@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { storeAudio } from './audio/storeAudio.ts';
 import { LoungeMiniGame } from './components/LoungeMiniGame.tsx';
-import { askSmartConsultant } from './data/consultant.ts';
+import { askSmartConsultant, type ConsultantMemory } from './data/consultant.ts';
 import {
   FACILITIES,
   getProxiedImageUrl,
@@ -36,9 +36,9 @@ interface ConsultantEntry {
 }
 
 const CART_KEY = 'kondee420_3d_cart_v2';
-const PROFILE_KEY = 'kondee420_3d_profile_v2';
-const AVATAR_COLORS = ['#10b981', '#3b82f6', '#a855f7', '#f59e0b', '#ef4444', '#ec4899'];
-const HAT_NAMES = ['🧢 หมวกสตรีท', '🕶️ แว่นไซเบอร์', '👑 มงกุฎทอง', '🎩 บักเก็ตแฮท'];
+const PROFILE_KEY = 'kondee420_3d_profile_v4';
+const AVATAR_COLORS = ['#f3f5f8', '#10b981', '#1e293b', '#a855f7', '#f59e0b', '#e11d48'];
+const HAT_NAMES = ['🖤 ผมยาวอนิเมะ', '🕶️ ผมเงินไซเบอร์', '👑 มงกุฎทอง', '🧢 หมวกสตรีท'];
 
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -55,7 +55,7 @@ export function App() {
     }
     return {
       name: `ลูกค้า${Math.floor(10 + Math.random() * 89)}`,
-      color: '#10b981',
+      color: '#f3f5f8',
       hat: 0
     };
   });
@@ -98,9 +98,13 @@ export function App() {
     {
       id: 'c-init',
       from: 'bot',
-      text: 'สวัสดีครับ! ผมพี่บอส พิมพ์งบหรือแนวที่ชอบได้เลย เช่น "งบ 5000 เครื่องอบพกพา" หรือ "E-Rig Puffco" เดี๋ยวผมคัดจากทั้ง 1,020 ชิ้นแล้วเปิดเส้น GPS นำทางให้ครับ!'
+      text: 'สวัสดีครับ! ผมพี่บอส พิมพ์ถามหรือเทียบ 2 รุ่นได้เลย เช่น "เทียบ Puffco Peak Pro กับ Dr.Dabber Switch 2" หรือถามต่อเรื่องแบต/การล้าง/ดอกแห้งได้หมดครับ!'
     }
   ]);
+  const [consultMemory, setConsultMemory] = useState<ConsultantMemory>({
+    lastDeviceIds: [],
+    lastTopic: ''
+  });
   const [consultDraft, setConsultDraft] = useState('');
 
   const [cartOpen, setCartOpen] = useState(false);
@@ -302,16 +306,40 @@ export function App() {
     }
   };
 
-  const askConsultant = (queryText: string) => {
+  const askConsultant = async (queryText: string) => {
     const q = queryText.trim();
     if (!q || !catalog) return;
     setConsultDraft('');
     storeAudio.playChatPop();
-    const res = askSmartConsultant(q, catalog.products);
+
+    const localRes = askSmartConsultant(q, catalog.products, consultMemory);
+    setConsultMemory(localRes.nextMemory);
+
+    let finalReply = localRes.reply;
+    try {
+      const apiRes = await fetch('/api/consultant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: q,
+          history: consultantLog.slice(-6).map((e) => ({ from: e.from, text: e.text })),
+          candidates: localRes.items
+        })
+      });
+      if (apiRes.ok) {
+        const data = (await apiRes.json()) as { useLocal?: boolean; reply?: string };
+        if (!data.useLocal && data.reply) {
+          finalReply = data.reply;
+        }
+      }
+    } catch {
+      // fall back seamlessly to local smart engine
+    }
+
     setConsultantLog((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, from: 'user', text: q },
-      { id: `b-${Date.now() + 1}`, from: 'bot', text: res.reply, items: res.items }
+      { id: `b-${Date.now() + 1}`, from: 'bot', text: finalReply, items: localRes.items }
     ]);
   };
 
@@ -591,13 +619,17 @@ export function App() {
             ) : (
               <>
                 <div className="quick-chips">
-                  {['งบ 1500 แนะนำหน่อย', 'เครื่องอบพกพา งบ 5000', 'E-Rig Puffco', 'บ้องแก้วสวยๆ', 'ของลดราคาคุ้มๆ'].map(
-                    (preset) => (
-                      <button key={preset} className="quick-chip" onClick={() => askConsultant(preset)}>
-                        {preset}
-                      </button>
-                    )
-                  )}
+                  {[
+                    'เทียบ Puffco Peak Pro กับ Dr.Dabber Switch 2',
+                    'มือใหม่ งบ 4000',
+                    'เครื่องอบพกพา',
+                    'บ้องแก้วสวยๆ',
+                    'ของลดราคาคุ้มๆ'
+                  ].map((preset) => (
+                    <button key={preset} className="quick-chip" onClick={() => askConsultant(preset)}>
+                      {preset}
+                    </button>
+                  ))}
                 </div>
                 <div className="social-feed">
                   {consultantLog.map((entry) => (

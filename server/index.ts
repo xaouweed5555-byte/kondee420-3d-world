@@ -56,6 +56,70 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Optional live Gemini AI Consultant endpoint (auto-activates if GEMINI_API_KEY is set on server!)
+  if (pathname === '/api/consultant' && req.method === 'POST') {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ useLocal: true }));
+      return;
+    }
+
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 32000) req.destroy();
+    });
+    req.on('end', async () => {
+      try {
+        const { question, history, candidates } = JSON.parse(body) as {
+          question: string;
+          history?: Array<{ from: string; text: string }>;
+          candidates?: Array<{ id: number; name: string; price: number; inStock: boolean; shortDescription: string }>;
+        };
+        const contextProducts = (candidates || [])
+          .slice(0, 12)
+          .map((p) => `- [ID:${p.id}] ${p.name} | ฿${p.price} | ${p.inStock ? 'พร้อมส่ง' : 'หมด'} | ${p.shortDescription.slice(0, 110)}`)
+          .join('\n');
+        const historyText = (history || [])
+          .slice(-6)
+          .map((h) => `${h.from === 'user' ? 'ลูกค้า' : 'พี่บอส'}: ${h.text}`)
+          .join('\n');
+
+        const prompt =
+          `คุณคือ "พี่บอส" ผู้เชี่ยวชาญอุปกรณ์สายเขียวประจำร้าน KONDEE420 3D Flagship Store ตอบภาษาไทยเป็นกันเอง กระชับ ชัดเจน ตรงคำถาม ไม่มั่วราคา\n` +
+          `สินค้าจริงในร้านที่เกี่ยวข้อง:\n${contextProducts}\n\n` +
+          `บทสนทนาก่อนหน้า:\n${historyText}\n\n` +
+          `คำถามล่าสุดของลูกค้า: ${question}\n` +
+          `ตอบให้ตรงประเด็นที่สุด (ไม่เกิน 6 บรรทัด) หากเทียบ 2 รุ่นให้เทียบข้อดี-ข้อเสียและฟันธงให้ชัด`;
+
+        const gRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+          }
+        );
+        if (!gRes.ok) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ useLocal: true }));
+          return;
+        }
+        const gJson = (await gRes.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const reply = gJson.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(reply ? { useLocal: false, reply } : { useLocal: true }));
+      } catch {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ useLocal: true }));
+      }
+    });
+    return;
+  }
+
   if (pathname === '/api/img') {
     const rawUrl = parsed.searchParams.get('url') || '';
     if (!rawUrl.startsWith('https://kondee420.com/wp-content/uploads/')) {

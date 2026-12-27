@@ -144,6 +144,41 @@ class StoreAudioEngine {
     osc.start(now);
     osc.stop(now + 0.1);
   }
+
+  public playWaterBubble() {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const base = 240 + Math.random() * 190;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 2.1, now + 0.065);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.08, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playComboChime(combo = 1) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const base = 440 * Math.pow(1.12, Math.min(8, combo));
+    [base, base * 1.25, base * 1.5].forEach((f, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + i * 0.045);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14, now + i * 0.045);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.045 + 0.24);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + i * 0.045);
+      osc.stop(now + i * 0.045 + 0.26);
+    });
+  }
 }
 
 export const storeAudio = new StoreAudioEngine();

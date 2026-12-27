@@ -1,27 +1,33 @@
 import * as THREE from 'three';
+import { createOutlineMaterial, createToonMaterial, setToonBaseColor } from './toonShader.ts';
 
 export interface AvatarAppearance {
   name: string;
-  color: string;
-  hat: number; // 0: Street Cap, 1: Cyber Visor, 2: Gold Crown, 3: Bucket Hat
+  color: string; // Coat / Accent theme color
+  hat: number;   // 0: Long Flowing Anime Hair, 1: Silver Cyber Visor, 2: Gold Crown + Long Hair, 3: Street Cap + Ponytail
   roleTag?: string;
 }
 
 /**
- * Stylized articulated 3D character with hip sway, upper/lower leg knee bends,
- * upper/lower arm elbow bends, blinking eyes, breathing idle, jumping pose,
- * sofa sitting pose, and 3D KONDEE420 shopping bag!
+ * Procedural Cel-Shaded 3D Anime Character (tall slender ~7-head proportions,
+ * sculpted Lathe torso/limbs, open flowing long trench coat with animated tails,
+ * long trailing anime hair, knee-high boots, and parametric Walk/Run/Idle/Sit gait!).
  */
 export class Avatar3D {
   public root = new THREE.Group();
-  private hips = new THREE.Group();
-  private torsoGroup = new THREE.Group();
+  private pelvGroup = new THREE.Group();
+  private spineGroup = new THREE.Group();
+  private chestGroup = new THREE.Group();
   private headGroup = new THREE.Group();
-  private hatContainer = new THREE.Group();
+  private hairContainer = new THREE.Group();
+  private hairBackTail!: THREE.Group;
 
-  private leftEye!: THREE.Mesh;
-  private rightEye!: THREE.Mesh;
+  // Coat tail panels that flare & trail dynamically with gait!
+  private coatTailL!: THREE.Group;
+  private coatTailR!: THREE.Group;
+  private coatTailBack!: THREE.Group;
 
+  // Articulated limbs (Shoulder -> Elbow, Hip -> Knee -> Ankle)
   private leftShoulder!: THREE.Group;
   private leftElbow!: THREE.Group;
   private rightShoulder!: THREE.Group;
@@ -29,205 +35,348 @@ export class Avatar3D {
 
   private leftHip!: THREE.Group;
   private leftKnee!: THREE.Group;
+  private leftAnkle!: THREE.Group;
   private rightHip!: THREE.Group;
   private rightKnee!: THREE.Group;
+  private rightAnkle!: THREE.Group;
 
+  private faceCanvas!: HTMLCanvasElement;
+  private faceTex!: THREE.CanvasTexture;
   private shoppingBag!: THREE.Group;
-  private jacketMat!: THREE.MeshStandardMaterial;
-  private hoodMat!: THREE.MeshStandardMaterial;
+
+  // Toon materials for live customization
+  private coatMat!: THREE.ShaderMaterial;
+  private topMat!: THREE.ShaderMaterial;
+  private hairMat!: THREE.ShaderMaterial;
+
   private nameSprite!: THREE.Sprite;
   private chatSprite!: THREE.Sprite;
   private chatHideAt = 0;
 
-  private walkPhase = 0;
-  private sitBlend = 0;
-  private airBlend = 0;
-  private blinkTimer = 2.5;
+  // Parametric gait state (cycle, smooth speed blend, blink)
+  private cycle = 0;
+  private smoothSpeed = 0;
+  private blinkTimer = 2.6;
   private isBlinking = false;
 
   constructor(appearance: AvatarAppearance) {
-    this.buildCharacter(appearance);
+    this.buildAnimeRig(appearance);
   }
 
-  private buildCharacter(appearance: AvatarAppearance) {
-    this.hips.position.y = 0.88;
-    this.root.add(this.hips);
+  private addWithOutline(parent: THREE.Object3D, mesh: THREE.Mesh, outlineScale = 1.045) {
+    parent.add(mesh);
+    const out = new THREE.Mesh(mesh.geometry, createOutlineMaterial(0x10141c));
+    out.scale.setScalar(outlineScale);
+    mesh.add(out);
+  }
 
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xf4c298, roughness: 0.55 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.72 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
-    const soleMat = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.5 });
+  private buildAnimeRig(appearance: AvatarAppearance) {
+    // Tall slender anime proportions (~1.72m total height, hip height = 0.94m)
+    this.pelvGroup.position.y = 0.94;
+    this.root.add(this.pelvGroup);
 
-    this.jacketMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(appearance.color),
-      roughness: 0.48,
-      metalness: 0.08
+    const skinMat = createToonMaterial({
+      color: 0xfde2cc,
+      shadowColor: 0xd9a792,
+      rimColor: 0xfff7ed,
+      rimStrength: 0.28
     });
-    this.hoodMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(appearance.color).multiplyScalar(0.78),
-      roughness: 0.6
+    this.coatMat = createToonMaterial({
+      color: appearance.color === '#10b981' ? 0xf3f5f8 : appearance.color,
+      rimColor: 0xa7f3d0,
+      rimStrength: 0.4,
+      specularStrength: 0.12
+    });
+    this.topMat = createToonMaterial({
+      color: 0x1a1e28,
+      shadowColor: 0x0c0e14,
+      rimColor: 0x34d399,
+      rimStrength: 0.35
+    });
+    const pantsMat = createToonMaterial({
+      color: 0x1e222d,
+      shadowColor: 0x0d1018,
+      rimColor: 0x94a3b8,
+      rimStrength: 0.25
+    });
+    const bootMat = createToonMaterial({
+      color: 0x12151c,
+      shadowColor: 0x07090d,
+      rimColor: 0xe2e8f0,
+      rimStrength: 0.45,
+      specularStrength: 0.38,
+      specularShininess: 32
+    });
+    const accentMat = createToonMaterial({
+      color: appearance.color,
+      rimColor: 0xfef3c7,
+      rimStrength: 0.45
+    });
+    this.hairMat = createToonMaterial({
+      color: 0x161b2e,
+      shadowColor: 0x090c18,
+      rimColor: 0x60a5fa,
+      rimStrength: 0.5,
+      specularStrength: 0.55,
+      specularShininess: 22,
+      side: THREE.DoubleSide
     });
 
-    // Pelvis / Shorts
-    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.22), pantsMat);
-    pelvis.castShadow = true;
-    this.hips.add(pelvis);
+    // Sculpted Pelvis & Belt
+    const pelvisGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.115, -0.08),
+        new THREE.Vector2(0.145, -0.02),
+        new THREE.Vector2(0.132, 0.06),
+        new THREE.Vector2(0.108, 0.11)
+      ],
+      18
+    );
+    const pelvisMesh = new THREE.Mesh(pelvisGeo, pantsMat);
+    pelvisMesh.scale.set(1.12, 1, 0.82);
+    pelvisMesh.castShadow = true;
+    this.pelvGroup.add(pelvisMesh);
 
-    // Articulated Legs (Hip -> Thigh -> Knee -> Shin -> Sneaker)
-    const createLeg = (x: number) => {
+    const belt = new THREE.Mesh(
+      new THREE.TorusGeometry(0.128, 0.014, 8, 22),
+      bootMat
+    );
+    belt.rotation.x = Math.PI / 2;
+    belt.scale.set(1.12, 0.84, 1);
+    belt.position.y = 0.085;
+    this.pelvGroup.add(belt);
+
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.032, 0.02), accentMat);
+    buckle.position.set(0, 0.085, 0.115);
+    this.pelvGroup.add(buckle);
+
+    // Sculpted Long Slender Legs (Hip -> Thigh -> Knee -> Knee-High Boot -> Ankle/Foot)
+    const createAnimeLeg = (x: number) => {
       const hip = new THREE.Group();
-      hip.position.set(x, -0.04, 0);
+      hip.position.set(x, -0.03, 0);
 
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.26, 6, 12), pantsMat);
-      thigh.position.y = -0.2;
+      const thighGeo = new THREE.CylinderGeometry(0.064, 0.048, 0.43, 14);
+      const thigh = new THREE.Mesh(thighGeo, pantsMat);
+      thigh.position.y = -0.215;
       thigh.castShadow = true;
-      hip.add(thigh);
+      this.addWithOutline(hip, thigh, 1.05);
 
       const knee = new THREE.Group();
-      knee.position.set(0, -0.4, 0);
+      knee.position.set(0, -0.43, 0);
       hip.add(knee);
 
-      const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.26, 6, 12), pantsMat);
-      shin.position.y = -0.18;
-      shin.castShadow = true;
-      knee.add(shin);
+      const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.047, 10, 10), bootMat);
+      knee.add(kneeCap);
 
-      // Stylized Sneaker
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.1, 0.27), shoeMat);
-      shoe.position.set(0, -0.39, 0.055);
-      shoe.castShadow = true;
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.032, 0.28), soleMat);
-      sole.position.set(0, -0.44, 0.055);
-      knee.add(shoe, sole);
+      // Tall sleek knee-high boot shaft
+      const bootGeo = new THREE.CylinderGeometry(0.05, 0.036, 0.42, 14);
+      const boot = new THREE.Mesh(bootGeo, bootMat);
+      boot.position.y = -0.21;
+      boot.castShadow = true;
+      this.addWithOutline(knee, boot, 1.05);
 
-      return { hip, knee };
+      // Emerald boot cuff trim
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.049, 0.008, 6, 16), accentMat);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.y = -0.02;
+      knee.add(cuff);
+
+      const ankle = new THREE.Group();
+      ankle.position.set(0, -0.42, 0);
+      knee.add(ankle);
+
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.06, 0.19), bootMat);
+      foot.position.set(0, -0.025, 0.045);
+      foot.castShadow = true;
+      ankle.add(foot);
+
+      return { hip, knee, ankle };
     };
 
-    const lLeg = createLeg(-0.115);
+    const lLeg = createAnimeLeg(-0.088);
     this.leftHip = lLeg.hip;
     this.leftKnee = lLeg.knee;
-    const rLeg = createLeg(0.115);
+    this.leftAnkle = lLeg.ankle;
+    const rLeg = createAnimeLeg(0.088);
     this.rightHip = rLeg.hip;
     this.rightKnee = rLeg.knee;
-    this.hips.add(this.leftHip, this.rightHip);
+    this.rightAnkle = rLeg.ankle;
+    this.pelvGroup.add(this.leftHip, this.rightHip);
 
-    // Torso (Designer Hoodie + Collar + Pocket)
-    this.torsoGroup.position.set(0, 0.08, 0);
-    this.hips.add(this.torsoGroup);
+    // Flowing Open Trench Coat Tails attached at waist/hips (animated dynamically!)
+    const coatBackGeo = new THREE.PlaneGeometry(0.32, 0.64, 2, 4);
+    coatBackGeo.translate(0, -0.32, 0);
+    const coatSideGeo = new THREE.PlaneGeometry(0.18, 0.62, 2, 4);
+    coatSideGeo.translate(0, -0.31, 0);
 
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), this.jacketMat);
-    chest.position.y = 0.28;
-    chest.castShadow = true;
-    this.torsoGroup.add(chest);
+    const coatDoubleMat = this.coatMat;
+    coatDoubleMat.side = THREE.DoubleSide;
 
-    // Hoodie pocket & hood on back
-    const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.04), this.hoodMat);
-    pocket.position.set(0, 0.14, 0.125);
-    const hoodBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.14), this.hoodMat);
-    hoodBack.position.set(0, 0.52, -0.14);
-    const leafBadge = new THREE.Mesh(
-      new THREE.CircleGeometry(0.045, 6),
-      new THREE.MeshBasicMaterial({ color: 0x34d399 })
+    this.coatTailBack = new THREE.Group();
+    this.coatTailBack.position.set(0, 0.09, -0.115);
+    const tailBackMesh = new THREE.Mesh(coatBackGeo, coatDoubleMat);
+    tailBackMesh.castShadow = true;
+    this.coatTailBack.add(tailBackMesh);
+
+    this.coatTailL = new THREE.Group();
+    this.coatTailL.position.set(-0.155, 0.09, 0.01);
+    const tailLMesh = new THREE.Mesh(coatSideGeo, coatDoubleMat);
+    tailLMesh.rotation.y = Math.PI / 2 - 0.28;
+    tailLMesh.castShadow = true;
+    this.coatTailL.add(tailLMesh);
+
+    this.coatTailR = new THREE.Group();
+    this.coatTailR.position.set(0.155, 0.09, 0.01);
+    const tailRMesh = new THREE.Mesh(coatSideGeo, coatDoubleMat);
+    tailRMesh.rotation.y = -Math.PI / 2 + 0.28;
+    tailRMesh.castShadow = true;
+    this.coatTailR.add(tailRMesh);
+
+    this.pelvGroup.add(this.coatTailBack, this.coatTailL, this.coatTailR);
+
+    // Spine + Slim Midriff + Cropped Fitted Top + Open Coat Upper & Wide Lapels
+    this.spineGroup.position.set(0, 0.1, 0);
+    this.pelvGroup.add(this.spineGroup);
+
+    // Slim waist/midriff
+    const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.096, 0.104, 0.12, 16), skinMat);
+    waist.scale.set(1.12, 1, 0.78);
+    waist.position.y = 0.06;
+    this.spineGroup.add(waist);
+
+    this.chestGroup.position.set(0, 0.12, 0);
+    this.spineGroup.add(this.chestGroup);
+
+    // Fitted dark mock-neck cropped top
+    const chestGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.098, 0.0),
+        new THREE.Vector2(0.124, 0.12),
+        new THREE.Vector2(0.132, 0.24),
+        new THREE.Vector2(0.072, 0.31)
+      ],
+      18
     );
-    leafBadge.position.set(0.11, 0.38, 0.123);
-    this.torsoGroup.add(pocket, hoodBack, leafBadge);
+    const chestMesh = new THREE.Mesh(chestGeo, this.topMat);
+    chestMesh.scale.set(1.14, 1, 0.78);
+    chestMesh.castShadow = true;
+    this.chestGroup.add(chestMesh);
 
-    // Articulated Arms (Shoulder -> UpperArm -> Elbow -> Forearm -> Hand)
-    const createArm = (x: number) => {
+    // Open Designer Coat Upper Shell (Back + Left/Right Front Panels + Wide Folded Lapels!)
+    const coatBackUpper = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.142, 0.135, 0.34, 16, 1, true, Math.PI * 0.22, Math.PI * 1.56),
+      this.coatMat
+    );
+    coatBackUpper.scale.set(1.18, 1, 0.85);
+    coatBackUpper.position.y = 0.13;
+    coatBackUpper.rotation.y = Math.PI;
+    coatBackUpper.castShadow = true;
+    this.chestGroup.add(coatBackUpper);
+
+    // Wide folded lapels framing the chest
+    const lapelGeo = new THREE.BoxGeometry(0.065, 0.22, 0.024);
+    const lapelL = new THREE.Mesh(lapelGeo, this.coatMat);
+    lapelL.position.set(-0.095, 0.19, 0.102);
+    lapelL.rotation.z = 0.22;
+    lapelL.rotation.y = 0.25;
+    const lapelR = new THREE.Mesh(lapelGeo, this.coatMat);
+    lapelR.position.set(0.095, 0.19, 0.102);
+    lapelR.rotation.z = -0.22;
+    lapelR.rotation.y = -0.25;
+    this.chestGroup.add(lapelL, lapelR);
+
+    // Delicate Articulated Arms with Coat Sleeves + Cuffs + Black Gloves
+    const createAnimeArm = (x: number) => {
       const shoulder = new THREE.Group();
-      shoulder.position.set(x, 0.49, 0);
+      shoulder.position.set(x, 0.27, 0);
 
-      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.2, 6, 10), this.jacketMat);
-      upper.position.y = -0.14;
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.039, 0.26, 12), this.coatMat);
+      upper.position.y = -0.13;
       upper.castShadow = true;
-      shoulder.add(upper);
+      this.addWithOutline(shoulder, upper, 1.06);
 
       const elbow = new THREE.Group();
-      elbow.position.set(0, -0.28, 0);
+      elbow.position.set(0, -0.26, 0);
       shoulder.add(elbow);
 
-      const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.18, 6, 10), this.hoodMat);
-      fore.position.y = -0.12;
+      const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.035, 0.22, 12), this.coatMat);
+      fore.position.y = -0.11;
       fore.castShadow = true;
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.062, 10, 10), skinMat);
-      hand.position.y = -0.26;
-      elbow.add(fore, hand);
+      this.addWithOutline(elbow, fore, 1.06);
+
+      // Sleeve cuff + fitted black glove
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.036, 12), bootMat);
+      cuff.position.y = -0.22;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 10), bootMat);
+      hand.scale.set(0.85, 1.15, 0.72);
+      hand.position.y = -0.265;
+      elbow.add(cuff, hand);
 
       return { shoulder, elbow };
     };
 
-    const lArm = createArm(-0.275);
+    const lArm = createAnimeArm(-0.195);
     this.leftShoulder = lArm.shoulder;
     this.leftElbow = lArm.elbow;
-    const rArm = createArm(0.275);
+    const rArm = createAnimeArm(0.195);
     this.rightShoulder = rArm.shoulder;
     this.rightElbow = rArm.elbow;
-    this.torsoGroup.add(this.leftShoulder, this.rightShoulder);
+    this.chestGroup.add(this.leftShoulder, this.rightShoulder);
 
-    // 3D KONDEE420 Shopping Bag hanging from right hand
+    // Designer KONDEE420 Shopping Bag (Right Hand)
     this.shoppingBag = new THREE.Group();
     const bagBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.28, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.42 })
+      new THREE.BoxGeometry(0.22, 0.26, 0.1),
+      createToonMaterial({ color: 0x059669, rimColor: 0xfde68a, rimStrength: 0.45 })
     );
-    bagBody.position.y = -0.19;
+    bagBody.position.y = -0.18;
     bagBody.castShadow = true;
-    const bagLogo = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.16, 0.08),
-      new THREE.MeshBasicMaterial({ color: 0xfde68a })
-    );
-    bagLogo.position.set(0, -0.18, 0.062);
     const bagHandle = new THREE.Mesh(
-      new THREE.TorusGeometry(0.055, 0.012, 6, 12, Math.PI),
+      new THREE.TorusGeometry(0.05, 0.01, 6, 12, Math.PI),
       new THREE.MeshBasicMaterial({ color: 0xfbbf24 })
     );
     bagHandle.position.y = -0.05;
-    this.shoppingBag.add(bagBody, bagLogo, bagHandle);
-    this.shoppingBag.position.set(0.02, -0.27, 0.03);
+    this.shoppingBag.add(bagBody, bagHandle);
+    this.shoppingBag.position.set(0.02, -0.27, 0.02);
     this.shoppingBag.visible = false;
     this.rightElbow.add(this.shoppingBag);
 
-    // Neck + Expressive Head
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.1, 10), skinMat);
-    neck.position.y = 0.58;
-    this.torsoGroup.add(neck);
+    // Slender Neck + Sculpted Anime Head
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.046, 0.09, 12), skinMat);
+    neck.position.y = 0.34;
+    this.chestGroup.add(neck);
 
-    this.headGroup.position.set(0, 0.78, 0);
-    this.torsoGroup.add(this.headGroup);
+    this.headGroup.position.set(0, 0.48, 0.01);
+    this.chestGroup.add(this.headGroup);
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 20, 20), skinMat);
-    head.scale.set(0.96, 1.03, 0.98);
-    head.castShadow = true;
-    this.headGroup.add(head);
+    // Anime head shape (slightly elongated oval with delicate chin)
+    const headGeo = new THREE.SphereGeometry(0.118, 22, 22);
+    const headMesh = new THREE.Mesh(headGeo, skinMat);
+    headMesh.scale.set(0.94, 1.06, 0.96);
+    headMesh.castShadow = true;
+    this.addWithOutline(this.headGroup, headMesh, 1.035);
 
-    // Stylized hair base
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.218, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
-      new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 })
+    // Painted Anime Face Overlay (expressive anime eyes with highlights, blush, mouth, blink!)
+    this.faceCanvas = document.createElement('canvas');
+    this.faceCanvas.width = 256;
+    this.faceCanvas.height = 256;
+    this.faceTex = new THREE.CanvasTexture(this.faceCanvas);
+    this.faceTex.colorSpace = THREE.SRGBColorSpace;
+    this.drawAnimeFace(false);
+
+    const facePlane = new THREE.Mesh(
+      new THREE.SphereGeometry(0.1205, 18, 18, -Math.PI * 0.28, Math.PI * 0.56, Math.PI * 0.3, Math.PI * 0.42),
+      new THREE.MeshBasicMaterial({ map: this.faceTex, transparent: true })
     );
-    hair.position.set(0, 0.02, -0.02);
-    hair.rotation.x = -0.2;
-    this.headGroup.add(hair);
+    facePlane.scale.set(0.94, 1.06, 0.96);
+    facePlane.rotation.y = Math.PI / 2; // align front +Z
+    this.headGroup.add(facePlane);
 
-    // Blinking expressive eyes
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-    const eyeGeo = new THREE.SphereGeometry(0.028, 10, 10);
-    this.leftEye = new THREE.Mesh(eyeGeo, eyeMat);
-    this.leftEye.position.set(-0.072, 0.01, 0.188);
-    this.rightEye = new THREE.Mesh(eyeGeo, eyeMat);
-    this.rightEye.position.set(0.072, 0.01, 0.188);
-
-    // Friendly smile
-    const smile = new THREE.Mesh(
-      new THREE.TorusGeometry(0.035, 0.008, 6, 12, Math.PI),
-      new THREE.MeshBasicMaterial({ color: 0x9a3412 })
-    );
-    smile.rotation.z = Math.PI;
-    smile.position.set(0, -0.065, 0.185);
-    this.headGroup.add(this.leftEye, this.rightEye, smile);
-
-    this.headGroup.add(this.hatContainer);
-    this.setHat(appearance.hat);
+    // Hair & Accessories Container
+    this.hairBackTail = new THREE.Group();
+    this.hairBackTail.position.set(0, 0.02, -0.105);
+    this.headGroup.add(this.hairContainer, this.hairBackTail);
+    this.setStyle(appearance.hat);
 
     // Nameplate
     this.nameSprite = new THREE.Sprite(
@@ -235,86 +384,194 @@ export class Avatar3D {
         map: this.makePillTexture(
           appearance.roleTag ? `${appearance.roleTag} ${appearance.name}` : appearance.name,
           appearance.roleTag ? '#f59e0b' : '#34d399',
-          27
+          26
         ),
         transparent: true
       })
     );
-    this.nameSprite.scale.set(1.4, 0.3, 1);
-    this.nameSprite.position.set(0, 2.22, 0);
+    this.nameSprite.scale.set(1.25, 0.27, 1);
+    this.nameSprite.position.set(0, 1.98, 0);
     this.root.add(this.nameSprite);
 
     // Chat bubble
     this.chatSprite = new THREE.Sprite(
       new THREE.SpriteMaterial({ transparent: true, opacity: 0 })
     );
-    this.chatSprite.scale.set(2.1, 0.48, 1);
-    this.chatSprite.position.set(0, 2.62, 0);
+    this.chatSprite.scale.set(1.95, 0.44, 1);
+    this.chatSprite.position.set(0, 2.34, 0);
     this.root.add(this.chatSprite);
   }
 
+  private drawAnimeFace(blinking: boolean) {
+    const ctx = this.faceCanvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 256, 256);
+
+    // Draw symmetric anime eyes
+    const drawEye = (cx: number) => {
+      if (blinking) {
+        ctx.strokeStyle = '#18181b';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx - 22, 128);
+        ctx.quadraticCurveTo(cx, 138, cx + 22, 128);
+        ctx.stroke();
+        return;
+      }
+      // Sclera
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(cx, 126, 22, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Iris gradient (deep emerald-teal anime eyes!)
+      const grad = ctx.createLinearGradient(cx, 104, cx, 148);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(0.55, '#0f766e');
+      grad.addColorStop(1, '#34d399');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(cx, 128, 15, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Pupil
+      ctx.fillStyle = '#090d16';
+      ctx.beginPath();
+      ctx.ellipse(cx, 129, 7, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp Anime Catchlights
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx - 6, 118, 5.5, 0, Math.PI * 2);
+      ctx.arc(cx + 6, 136, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Upper Eyelash arch
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 24, 118);
+      ctx.quadraticCurveTo(cx, 96, cx + 24, 118);
+      ctx.stroke();
+    };
+
+    drawEye(84);
+    drawEye(172);
+
+    // Subtle soft blush
+    ctx.fillStyle = 'rgba(244, 114, 182, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(66, 158, 16, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(190, 158, 16, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Delicate anime smile
+    ctx.strokeStyle = '#9a3412';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(116, 186);
+    ctx.quadraticCurveTo(128, 194, 140, 186);
+    ctx.stroke();
+
+    this.faceTex.needsUpdate = true;
+  }
+
   public setAppearance(appearance: AvatarAppearance) {
-    this.jacketMat.color.set(appearance.color);
-    this.hoodMat.color.set(appearance.color).multiplyScalar(0.78);
-    this.setHat(appearance.hat);
+    // Keep coat crisp white-pearl for default emerald, or tinted designer coat for custom picks
+    const coatColor = appearance.color === '#10b981' ? 0xf3f5f8 : appearance.color;
+    setToonBaseColor(this.coatMat, coatColor);
+    this.setStyle(appearance.hat);
+
     const mat = this.nameSprite.material as THREE.SpriteMaterial;
     mat.map?.dispose();
     mat.map = this.makePillTexture(
       appearance.roleTag ? `${appearance.roleTag} ${appearance.name}` : appearance.name,
       appearance.roleTag ? '#f59e0b' : '#34d399',
-      27
+      26
     );
     mat.needsUpdate = true;
   }
 
-  public setHat(hat: number) {
-    while (this.hatContainer.children.length > 0) {
-      this.hatContainer.remove(this.hatContainer.children[0]);
+  public setStyle(style: number) {
+    while (this.hairContainer.children.length > 0) {
+      this.hairContainer.remove(this.hairContainer.children[0]);
     }
-    if (hat === 0) {
-      const cap = new THREE.Mesh(
-        new THREE.SphereGeometry(0.225, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
-        new THREE.MeshStandardMaterial({ color: 0x14532d })
-      );
-      cap.position.y = 0.04;
-      const brim = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, 0.028, 0.2),
-        new THREE.MeshStandardMaterial({ color: 0x10b981 })
-      );
-      brim.position.set(0, 0.055, 0.16);
-      this.hatContainer.add(cap, brim);
-    } else if (hat === 1) {
+    while (this.hairBackTail.children.length > 0) {
+      this.hairBackTail.remove(this.hairBackTail.children[0]);
+    }
+
+    // Hair color shifts for Cyber Silver style (style === 1)
+    setToonBaseColor(this.hairMat, style === 1 ? 0xdbeafe : 0x161b2e);
+
+    // Base Hair Crown Dome + Straight Anime Bangs + Face-Framing Side Locks
+    const crown = new THREE.Mesh(
+      new THREE.SphereGeometry(0.128, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      this.hairMat
+    );
+    crown.scale.set(0.98, 1.05, 1.02);
+    crown.position.set(0, 0.015, -0.006);
+    this.hairContainer.add(crown);
+
+    // Layered front bangs
+    for (let i = -2; i <= 2; i++) {
+      const bang = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.11, 5), this.hairMat);
+      bang.rotation.x = Math.PI - 0.18;
+      bang.rotation.z = i * 0.11;
+      bang.position.set(i * 0.032, 0.068, 0.106 - Math.abs(i) * 0.012);
+      this.hairContainer.add(bang);
+    }
+
+    // Side face-framing locks
+    [-1, 1].forEach((side) => {
+      const lock = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.008, 0.25, 6), this.hairMat);
+      lock.position.set(side * 0.105, -0.06, 0.045);
+      lock.rotation.z = -side * 0.06;
+      this.hairContainer.add(lock);
+    });
+
+    // Long flowing straight back hair (reaches waist/mid-thigh like the reference Reel!)
+    const backLen = style === 3 ? 0.42 : 0.78;
+    const backHair = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, backLen, 0.05),
+      this.hairMat
+    );
+    backHair.position.set(0, -backLen / 2, -0.01);
+    backHair.castShadow = true;
+    this.hairBackTail.add(backHair);
+
+    // Optional accessories per style
+    if (style === 1) {
+      // Cyber Neon Visor
       const visor = new THREE.Mesh(
-        new THREE.BoxGeometry(0.36, 0.08, 0.1),
-        new THREE.MeshStandardMaterial({
-          color: 0x38bdf8,
-          emissive: 0x0284c7,
-          emissiveIntensity: 0.7,
-          metalness: 0.8,
-          roughness: 0.15
-        })
+        new THREE.BoxGeometry(0.22, 0.048, 0.05),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
       );
-      visor.position.set(0, 0.02, 0.18);
-      this.hatContainer.add(visor);
-    } else if (hat === 2) {
-      const crown = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.15, 0.16, 6),
-        new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.85, roughness: 0.18 })
+      visor.position.set(0, 0.01, 0.112);
+      this.hairContainer.add(visor);
+    } else if (style === 2) {
+      // Gold Boss Crown
+      const gCrown = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.09, 0.075, 0.09, 6),
+        createToonMaterial({ color: 0xfbbf24, specularStrength: 0.7 })
       );
-      crown.position.y = 0.24;
-      this.hatContainer.add(crown);
-    } else {
+      gCrown.position.set(0, 0.165, 0);
+      this.hairContainer.add(gCrown);
+    } else if (style === 3) {
+      // Street Cap
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.132, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.48),
+        createToonMaterial({ color: 0x065f46 })
+      );
+      cap.position.y = 0.03;
       const brim = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.29, 0.34, 0.045, 16),
-        new THREE.MeshStandardMaterial({ color: 0x7c3aed })
+        new THREE.BoxGeometry(0.18, 0.018, 0.14),
+        createToonMaterial({ color: 0x10b981 })
       );
-      brim.position.y = 0.13;
-      const top = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.19, 0.21, 0.14, 16),
-        new THREE.MeshStandardMaterial({ color: 0x6d28d9 })
-      );
-      top.position.y = 0.21;
-      this.hatContainer.add(brim, top);
+      brim.position.set(0, 0.045, 0.11);
+      this.hairContainer.add(cap, brim);
     }
   }
 
@@ -325,112 +582,151 @@ export class Avatar3D {
   public showChatBubble(text: string) {
     const mat = this.chatSprite.material as THREE.SpriteMaterial;
     mat.map?.dispose();
-    mat.map = this.makePillTexture(text, '#38bdf8', 29, 560, 124);
+    mat.map = this.makePillTexture(text, '#38bdf8', 28, 560, 120);
     mat.opacity = 1;
     mat.needsUpdate = true;
     this.chatHideAt = performance.now() + 4500;
   }
 
+  /**
+   * Parametric Procedural Gait (Walk_Loop -> Brisk Run -> Idle -> Jump -> Sofa Sit)
+   * with trailing coat tails & flowing long anime hair!
+   */
   public update(dt: number, speed: number, sitting: boolean, inAir: boolean, turnLean: number, time: number) {
-    const lerpRate = Math.min(1, dt * 11);
-    this.sitBlend = THREE.MathUtils.lerp(this.sitBlend, sitting ? 1 : 0, lerpRate);
-    this.airBlend = THREE.MathUtils.lerp(this.airBlend, inAir ? 1 : 0, lerpRate);
+    const k = Math.min(1, dt * 12);
+    this.smoothSpeed = THREE.MathUtils.lerp(this.smoothSpeed, sitting ? 0 : speed, k);
 
-    // Blinking eyes
+    // Blinking animation on painted anime face canvas
     this.blinkTimer -= dt;
     if (this.blinkTimer <= 0) {
       this.isBlinking = !this.isBlinking;
-      this.blinkTimer = this.isBlinking ? 0.12 : 2.4 + Math.random() * 2.5;
+      this.drawAnimeFace(this.isBlinking);
+      this.blinkTimer = this.isBlinking ? 0.11 : 2.5 + Math.random() * 2.8;
     }
-    const eyeScaleY = this.isBlinking ? 0.12 : 1.0;
-    this.leftEye.scale.y = THREE.MathUtils.lerp(this.leftEye.scale.y, eyeScaleY, Math.min(1, dt * 28));
-    this.rightEye.scale.y = this.leftEye.scale.y;
 
     if (inAir && !sitting) {
-      // Dynamic mid-air jump pose (knees tucked, arms slightly out!)
-      this.leftHip.rotation.x = THREE.MathUtils.lerp(this.leftHip.rotation.x, -0.55, lerpRate);
-      this.rightHip.rotation.x = THREE.MathUtils.lerp(this.rightHip.rotation.x, -0.35, lerpRate);
-      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, 0.95, lerpRate);
-      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, 0.75, lerpRate);
-      this.leftShoulder.rotation.x = THREE.MathUtils.lerp(this.leftShoulder.rotation.x, -0.5, lerpRate);
-      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.35, lerpRate);
-      this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -0.4, lerpRate);
-      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.35, lerpRate);
-      this.torsoGroup.rotation.x = THREE.MathUtils.lerp(this.torsoGroup.rotation.x, 0.14, lerpRate);
+      // Graceful mid-air jump pose
+      this.leftHip.rotation.x = THREE.MathUtils.lerp(this.leftHip.rotation.x, -0.58, k);
+      this.rightHip.rotation.x = THREE.MathUtils.lerp(this.rightHip.rotation.x, -0.22, k);
+      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, 1.08, k);
+      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, 0.65, k);
+      this.leftShoulder.rotation.x = THREE.MathUtils.lerp(this.leftShoulder.rotation.x, -0.45, k);
+      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.28, k);
+      this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -0.35, k);
+      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.28, k);
+      this.coatTailBack.rotation.x = THREE.MathUtils.lerp(this.coatTailBack.rotation.x, 0.45, k);
+      this.hairBackTail.rotation.x = THREE.MathUtils.lerp(this.hairBackTail.rotation.x, 0.48, k);
     } else if (sitting) {
-      // Relaxed Sofa Sitting Pose (thighs forward, knees bent 90 deg, leaning back comfortably!)
-      this.hips.position.y = THREE.MathUtils.lerp(this.hips.position.y, 0.56, lerpRate);
-      this.leftHip.rotation.x = THREE.MathUtils.lerp(this.leftHip.rotation.x, -1.48, lerpRate);
-      this.rightHip.rotation.x = THREE.MathUtils.lerp(this.rightHip.rotation.x, -1.48, lerpRate);
-      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, 1.42, lerpRate);
-      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, 1.42, lerpRate);
-      this.torsoGroup.rotation.x = THREE.MathUtils.lerp(this.torsoGroup.rotation.x, -0.1, lerpRate);
-      this.torsoGroup.rotation.z = THREE.MathUtils.lerp(this.torsoGroup.rotation.z, 0, lerpRate);
-      this.leftShoulder.rotation.x = THREE.MathUtils.lerp(this.leftShoulder.rotation.x, -0.35, lerpRate);
-      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.14, lerpRate);
-      this.leftElbow.rotation.x = THREE.MathUtils.lerp(this.leftElbow.rotation.x, -0.55, lerpRate);
-      this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -0.35, lerpRate);
-      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.14, lerpRate);
-      this.rightElbow.rotation.x = THREE.MathUtils.lerp(this.rightElbow.rotation.x, -0.55, lerpRate);
-      this.headGroup.rotation.y = Math.sin(time * 0.9) * 0.18;
-    } else if (speed > 0.2) {
-      // Natural Walk / Run Stride Cycle with knee bend, elbow bend, hip bounce & forward lean!
-      const isRun = speed > 7.5;
-      const freq = isRun ? 12.5 : 8.8;
-      const amp = isRun ? 0.85 : 0.58;
-      this.walkPhase += dt * freq;
+      // Relaxed Sofa Sitting Pose
+      this.pelvGroup.position.y = THREE.MathUtils.lerp(this.pelvGroup.position.y, 0.56, k);
+      this.pelvGroup.rotation.set(0, 0, 0);
+      this.spineGroup.rotation.x = THREE.MathUtils.lerp(this.spineGroup.rotation.x, -0.09, k);
+      this.spineGroup.rotation.z = THREE.MathUtils.lerp(this.spineGroup.rotation.z, 0, k);
+      this.leftHip.rotation.x = THREE.MathUtils.lerp(this.leftHip.rotation.x, -1.5, k);
+      this.rightHip.rotation.x = THREE.MathUtils.lerp(this.rightHip.rotation.x, -1.5, k);
+      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, 1.48, k);
+      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, 1.48, k);
+      this.leftAnkle.rotation.x = THREE.MathUtils.lerp(this.leftAnkle.rotation.x, 0.1, k);
+      this.rightAnkle.rotation.x = THREE.MathUtils.lerp(this.rightAnkle.rotation.x, 0.1, k);
+      this.leftShoulder.rotation.x = THREE.MathUtils.lerp(this.leftShoulder.rotation.x, -0.35, k);
+      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.1, k);
+      this.leftElbow.rotation.x = THREE.MathUtils.lerp(this.leftElbow.rotation.x, -0.65, k);
+      this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -0.35, k);
+      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.1, k);
+      this.rightElbow.rotation.x = THREE.MathUtils.lerp(this.rightElbow.rotation.x, -0.65, k);
+      this.coatTailBack.rotation.x = THREE.MathUtils.lerp(this.coatTailBack.rotation.x, 0.18, k);
+      this.coatTailL.rotation.z = THREE.MathUtils.lerp(this.coatTailL.rotation.z, -0.25, k);
+      this.coatTailR.rotation.z = THREE.MathUtils.lerp(this.coatTailR.rotation.z, 0.25, k);
+      this.hairBackTail.rotation.x = THREE.MathUtils.lerp(this.hairBackTail.rotation.x, 0.12, k);
+      this.headGroup.rotation.y = Math.sin(time * 0.85) * 0.16;
+    } else if (this.smoothSpeed > 0.18) {
+      // Parametric Walk -> Brisk Stride / Run Gait (inspired by Andrew Dizenzo's models/gait.ts!)
+      const runFactor = THREE.MathUtils.clamp((this.smoothSpeed - 3.5) / 5.5, 0, 1);
+      const freq = THREE.MathUtils.lerp(7.6, 12.2, runFactor);
+      this.cycle += dt * freq;
 
-      const sinP = Math.sin(this.walkPhase);
-      const cosP = Math.cos(this.walkPhase);
+      const s = Math.sin(this.cycle);
+      const c = Math.cos(this.cycle);
 
-      // Hip vertical bounce + subtle side-to-side sway
-      this.hips.position.y = 0.88 + Math.abs(sinP) * (isRun ? 0.085 : 0.05);
-      this.hips.rotation.y = sinP * 0.08;
+      const thighAmp = THREE.MathUtils.lerp(0.5, 0.86, runFactor);
+      const kneeMax = THREE.MathUtils.lerp(0.75, 1.48, runFactor); // deep natural knee fold when running
+      const armAmp = THREE.MathUtils.lerp(0.42, 0.78, runFactor);
+      const leanRad = THREE.MathUtils.lerp(0.06, 0.21, runFactor); // forward lean
 
-      // Legs with natural knee flexion on back-swing and lift
-      this.leftHip.rotation.x = sinP * amp;
-      this.rightHip.rotation.x = -sinP * amp;
-      this.leftKnee.rotation.x = Math.max(0.08, -cosP * (isRun ? 1.05 : 0.72) + 0.25);
-      this.rightKnee.rotation.x = Math.max(0.08, cosP * (isRun ? 1.05 : 0.72) + 0.25);
+      // Grounded vertical bounce & subtle runway hip sway
+      const bounce = Math.abs(s) * THREE.MathUtils.lerp(0.032, 0.072, runFactor);
+      this.pelvGroup.position.y = 0.94 + bounce;
+      this.pelvGroup.rotation.y = s * THREE.MathUtils.lerp(0.09, 0.14, runFactor);
+      this.pelvGroup.rotation.z = -c * 0.035;
 
-      // Arms counter-swinging with elbow bend
-      this.leftShoulder.rotation.x = -sinP * amp * 0.8;
-      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.06, lerpRate);
-      this.leftElbow.rotation.x = -0.35 - Math.max(0, -sinP) * (isRun ? 0.75 : 0.4);
+      // Forward torso lean + turn banking + head nod stabilization
+      this.spineGroup.rotation.x = THREE.MathUtils.lerp(this.spineGroup.rotation.x, leanRad, k);
+      this.spineGroup.rotation.y = -s * 0.07; // counter-rotation of upper torso
+      this.spineGroup.rotation.z = THREE.MathUtils.lerp(this.spineGroup.rotation.z, THREE.MathUtils.clamp(turnLean, -0.18, 0.18), k);
+      this.headGroup.rotation.x = -leanRad * 0.65 + Math.sin(this.cycle * 2) * 0.03;
+      this.headGroup.rotation.y = THREE.MathUtils.lerp(this.headGroup.rotation.y, 0, k);
+
+      // Legs: Hip pitch, knee flexion on swing-through, ankle toe-off
+      this.leftHip.rotation.x = -s * thighAmp;
+      this.rightHip.rotation.x = s * thighAmp;
+
+      this.leftKnee.rotation.x = Math.max(0.04, c * kneeMax * 0.65 + kneeMax * 0.28);
+      this.rightKnee.rotation.x = Math.max(0.04, -c * kneeMax * 0.65 + kneeMax * 0.28);
+
+      this.leftAnkle.rotation.x = -this.leftHip.rotation.x * 0.35 - this.leftKnee.rotation.x * 0.25;
+      this.rightAnkle.rotation.x = -this.rightHip.rotation.x * 0.35 - this.rightKnee.rotation.x * 0.25;
+
+      // Arms counter-swinging with curved anime elbows
+      this.leftShoulder.rotation.x = s * armAmp;
+      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.07, k);
+      this.leftElbow.rotation.x = -0.25 - Math.max(0, -s) * THREE.MathUtils.lerp(0.35, 0.95, runFactor);
 
       if (this.shoppingBag.visible) {
-        this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -0.18, lerpRate);
-        this.rightElbow.rotation.x = THREE.MathUtils.lerp(this.rightElbow.rotation.x, -0.25, lerpRate);
+        this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -0.12, k);
+        this.rightElbow.rotation.x = THREE.MathUtils.lerp(this.rightElbow.rotation.x, -0.22, k);
       } else {
-        this.rightShoulder.rotation.x = sinP * amp * 0.8;
-        this.rightElbow.rotation.x = -0.35 - Math.max(0, sinP) * (isRun ? 0.75 : 0.4);
+        this.rightShoulder.rotation.x = -s * armAmp;
+        this.rightElbow.rotation.x = -0.25 - Math.max(0, s) * THREE.MathUtils.lerp(0.35, 0.95, runFactor);
       }
-      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.06, lerpRate);
+      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.07, k);
 
-      // Forward momentum lean + banking into turns
-      this.torsoGroup.rotation.x = THREE.MathUtils.lerp(this.torsoGroup.rotation.x, isRun ? 0.16 : 0.07, lerpRate);
-      this.torsoGroup.rotation.z = THREE.MathUtils.lerp(this.torsoGroup.rotation.z, THREE.MathUtils.clamp(turnLean, -0.18, 0.18), lerpRate);
-      this.headGroup.rotation.y = THREE.MathUtils.lerp(this.headGroup.rotation.y, 0, lerpRate);
+      // Dynamic Flowing Coat Tails & Long Anime Hair Trailing Behind Stride!
+      const flare = THREE.MathUtils.lerp(0.18, 0.48, runFactor);
+      this.coatTailBack.rotation.x = flare + Math.sin(this.cycle * 2) * 0.06;
+      this.coatTailL.rotation.z = -0.08 - Math.max(0, -s) * 0.22 - runFactor * 0.12;
+      this.coatTailR.rotation.z = 0.08 + Math.max(0, s) * 0.22 + runFactor * 0.12;
+      this.hairBackTail.rotation.x = flare * 0.95 + Math.cos(this.cycle * 2) * 0.05;
     } else {
-      // Relaxed Breathing Idle
-      this.hips.position.y = THREE.MathUtils.lerp(this.hips.position.y, 0.88 + Math.sin(time * 2.2) * 0.015, lerpRate);
-      this.hips.rotation.y = THREE.MathUtils.lerp(this.hips.rotation.y, 0, lerpRate);
-      this.leftHip.rotation.x = THREE.MathUtils.lerp(this.leftHip.rotation.x, 0, lerpRate);
-      this.rightHip.rotation.x = THREE.MathUtils.lerp(this.rightHip.rotation.x, 0, lerpRate);
-      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, 0.06, lerpRate);
-      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, 0.06, lerpRate);
+      // Poised Anime Breathing Idle
+      const breath = Math.sin(time * 2.1);
+      this.pelvGroup.position.y = THREE.MathUtils.lerp(this.pelvGroup.position.y, 0.94 + breath * 0.01, k);
+      this.pelvGroup.rotation.y = THREE.MathUtils.lerp(this.pelvGroup.rotation.y, 0, k);
+      this.pelvGroup.rotation.z = THREE.MathUtils.lerp(this.pelvGroup.rotation.z, 0, k);
+      this.spineGroup.rotation.set(
+        THREE.MathUtils.lerp(this.spineGroup.rotation.x, 0, k),
+        THREE.MathUtils.lerp(this.spineGroup.rotation.y, 0, k),
+        THREE.MathUtils.lerp(this.spineGroup.rotation.z, 0, k)
+      );
+      this.leftHip.rotation.x = THREE.MathUtils.lerp(this.leftHip.rotation.x, 0, k);
+      this.rightHip.rotation.x = THREE.MathUtils.lerp(this.rightHip.rotation.x, 0, k);
+      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, 0.04, k);
+      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, 0.04, k);
+      this.leftAnkle.rotation.x = THREE.MathUtils.lerp(this.leftAnkle.rotation.x, 0, k);
+      this.rightAnkle.rotation.x = THREE.MathUtils.lerp(this.rightAnkle.rotation.x, 0, k);
 
-      this.leftShoulder.rotation.x = THREE.MathUtils.lerp(this.leftShoulder.rotation.x, Math.sin(time * 1.8) * 0.04, lerpRate);
-      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.08, lerpRate);
-      this.leftElbow.rotation.x = THREE.MathUtils.lerp(this.leftElbow.rotation.x, -0.15, lerpRate);
+      this.leftShoulder.rotation.x = THREE.MathUtils.lerp(this.leftShoulder.rotation.x, breath * 0.03, k);
+      this.leftShoulder.rotation.z = THREE.MathUtils.lerp(this.leftShoulder.rotation.z, -0.09, k);
+      this.leftElbow.rotation.x = THREE.MathUtils.lerp(this.leftElbow.rotation.x, -0.14, k);
+      this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -breath * 0.03, k);
+      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.09, k);
+      this.rightElbow.rotation.x = THREE.MathUtils.lerp(this.rightElbow.rotation.x, -0.14, k);
 
-      this.rightShoulder.rotation.x = THREE.MathUtils.lerp(this.rightShoulder.rotation.x, -Math.sin(time * 1.8) * 0.04, lerpRate);
-      this.rightShoulder.rotation.z = THREE.MathUtils.lerp(this.rightShoulder.rotation.z, 0.08, lerpRate);
-      this.rightElbow.rotation.x = THREE.MathUtils.lerp(this.rightElbow.rotation.x, -0.15, lerpRate);
-
-      this.torsoGroup.rotation.x = THREE.MathUtils.lerp(this.torsoGroup.rotation.x, 0, lerpRate);
-      this.torsoGroup.rotation.z = THREE.MathUtils.lerp(this.torsoGroup.rotation.z, 0, lerpRate);
-      this.headGroup.rotation.y = Math.sin(time * 0.8) * 0.14;
+      this.coatTailBack.rotation.x = THREE.MathUtils.lerp(this.coatTailBack.rotation.x, 0.05 + breath * 0.02, k);
+      this.coatTailL.rotation.z = THREE.MathUtils.lerp(this.coatTailL.rotation.z, -0.06, k);
+      this.coatTailR.rotation.z = THREE.MathUtils.lerp(this.coatTailR.rotation.z, 0.06, k);
+      this.hairBackTail.rotation.x = THREE.MathUtils.lerp(this.hairBackTail.rotation.x, 0.04 + breath * 0.015, k);
+      this.headGroup.rotation.x = THREE.MathUtils.lerp(this.headGroup.rotation.x, 0, k);
+      this.headGroup.rotation.y = Math.sin(time * 0.75) * 0.14;
     }
 
     if (this.chatHideAt > 0 && performance.now() > this.chatHideAt) {
@@ -445,14 +741,14 @@ export class Avatar3D {
     border: string,
     baseFontSize: number,
     width = 480,
-    height = 104
+    height = 100
   ): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = 'rgba(15, 23, 35, 0.9)';
+    ctx.fillStyle = 'rgba(13, 19, 30, 0.88)';
     ctx.beginPath();
     ctx.roundRect(6, 6, width - 12, height - 12, 22);
     ctx.fill();
