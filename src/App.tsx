@@ -106,6 +106,7 @@ export function App() {
     lastTopic: ''
   });
   const [consultDraft, setConsultDraft] = useState('');
+  const [consultLoading, setConsultLoading] = useState(false);
 
   const [cartOpen, setCartOpen] = useState(false);
   const [fromCounterCheckout, setFromCounterCheckout] = useState(false);
@@ -308,38 +309,52 @@ export function App() {
 
   const askConsultant = async (queryText: string) => {
     const q = queryText.trim();
-    if (!q || !catalog) return;
+    if (!q || !catalog || consultLoading) return;
     setConsultDraft('');
     storeAudio.playChatPop();
+
+    const historySnapshot = consultantLog.slice(-6).map((e) => ({ from: e.from, text: e.text }));
+    setConsultantLog((prev) => [...prev, { id: `u-${Date.now()}`, from: 'user', text: q }]);
+    setConsultLoading(true);
 
     const localRes = askSmartConsultant(q, catalog.products, consultMemory);
     setConsultMemory(localRes.nextMemory);
 
     let finalReply = localRes.reply;
+    let finalItems = localRes.items;
     try {
       const apiRes = await fetch('/api/consultant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           question: q,
-          history: consultantLog.slice(-6).map((e) => ({ from: e.from, text: e.text })),
+          history: historySnapshot,
           candidates: localRes.items
         })
       });
       if (apiRes.ok) {
-        const data = (await apiRes.json()) as { useLocal?: boolean; reply?: string };
+        const data = (await apiRes.json()) as {
+          useLocal?: boolean;
+          reply?: string;
+          items?: Product[];
+        };
         if (!data.useLocal && data.reply) {
           finalReply = data.reply;
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            finalItems = data.items;
+          }
         }
       }
     } catch {
       // fall back seamlessly to local smart engine
+    } finally {
+      setConsultLoading(false);
     }
 
+    storeAudio.playChatPop();
     setConsultantLog((prev) => [
       ...prev,
-      { id: `u-${Date.now()}`, from: 'user', text: q },
-      { id: `b-${Date.now() + 1}`, from: 'bot', text: finalReply, items: localRes.items }
+      { id: `b-${Date.now() + 1}`, from: 'bot', text: finalReply, items: finalItems }
     ]);
   };
 
@@ -695,6 +710,18 @@ export function App() {
                       ))}
                     </div>
                   ))}
+                  {consultLoading && (
+                    <div
+                      className="chat-msg"
+                      style={{
+                        background: 'rgba(245,158,11,0.14)',
+                        color: '#fde68a',
+                        fontStyle: 'italic'
+                      }}
+                    >
+                      <b style={{ color: '#fbbf24', fontStyle: 'normal' }}>🤖 พี่บอส:</b> กำลังเช็กสเปกและสต็อกสินค้าจริงในร้านให้ครับ...
+                    </div>
+                  )}
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
@@ -702,6 +729,7 @@ export function App() {
                     className="search-input"
                     style={{ minWidth: 0, padding: '7px 10px', fontSize: 12.5 }}
                     placeholder="ถามงบหรือสเปกที่ต้องการ..."
+                    disabled={consultLoading}
                     value={consultDraft}
                     onChange={(e) => setConsultDraft(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && askConsultant(consultDraft)}
@@ -710,9 +738,10 @@ export function App() {
                     id="btn-ask-consultant"
                     className="btn btn-gold"
                     style={{ padding: '7px 12px', fontSize: 12.5 }}
+                    disabled={consultLoading}
                     onClick={() => askConsultant(consultDraft)}
                   >
-                    ถาม
+                    {consultLoading ? '...' : 'ถาม'}
                   </button>
                 </div>
               </>

@@ -33,6 +33,150 @@ interface OnlineShopper {
   ws: WebSocket;
 }
 
+interface CatalogProduct {
+  id: number;
+  name: string;
+  slug: string;
+  sku: string;
+  permalink: string;
+  price: number;
+  regularPrice: number;
+  onSale: boolean;
+  inStock: boolean;
+  shortDescription: string;
+  image: string;
+  thumbnail: string;
+  images: string[];
+  categories: Array<{ id: number; name: string; slug: string }>;
+  addToCartUrl: string;
+}
+
+const catalogProducts: CatalogProduct[] = (() => {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CATALOG_PATH, 'utf-8')) as { products?: CatalogProduct[] };
+    return Array.isArray(raw.products) ? raw.products : [];
+  } catch {
+    return [];
+  }
+})();
+const catalogById = new Map<number, CatalogProduct>(catalogProducts.map((p) => [p.id, p]));
+
+function searchServerCatalog(
+  question: string,
+  historyText: string,
+  clientCandidates: Array<{ id: number }> = []
+): CatalogProduct[] {
+  const picked = new Map<number, CatalogProduct>();
+  for (const c of clientCandidates) {
+    const full = catalogById.get(c.id);
+    if (full) picked.set(full.id, full);
+  }
+
+  const combined = `${question} ${historyText}`.toLowerCase();
+  // Detect budget hints (e.g., "งบ 5000", "ไม่เกิน 3,000", "หมื่น")
+  let maxBudget = 0;
+  const numMatch = question.replace(/,/g, '').match(/(?:งบ|ไม่เกิน|ต่ำกว่า|ประมาณ)\s*(\d{3,6})/);
+  if (numMatch) {
+    maxBudget = Number(numMatch[1]) * 1.2;
+  } else if (/หมื่นต้น/.test(question)) {
+    maxBudget = 16000;
+  } else if (/หลักพัน/.test(question)) {
+    maxBudget = 9900;
+  }
+
+  const rawTokens = combined
+    .replace(/[^\u0E00-\u0E7Fa-z0-9.\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !['ครับ', 'ค่ะ', 'หน่อย', 'อยาก', 'ได้', 'แนะนำ', 'หรือ', 'กับ', 'เลือก', 'อะไร', 'ดี'].includes(t));
+
+  // Expand Thai colloquial keywords to catalog terms
+  const expanded = new Set<string>(rawTokens);
+  if (/บ้อง|แก้ว|กรองน้ำ/.test(combined)) ['bong', 'บ้อง', 'glass', 'beaker'].forEach((k) => expanded.add(k));
+  if (/เครื่องอบ|พกพา|คอนโด|กลิ่นไม่แรง|ดอกแห้ง|สมุนไพร/.test(combined))
+    ['vaporizer', 'arizer', 'crafty', 'mighty', 'dynavap', 'xmax', 'pax', 'เครื่องอบ'].forEach((k) => expanded.add(k));
+  if (/dab|erig|e-rig|หัวสกัด|เข้ม|ควันเยอะ|puffco|dabber/.test(combined))
+    ['puffco', 'peak', 'dabber', 'switch', 'carta', 'proxy'].forEach((k) => expanded.add(k));
+  if (/บด|grinder/.test(combined)) ['grinder', 'เครื่องบด', 'santa', 'flowermill'].forEach((k) => expanded.add(k));
+  if (/ลดราคา|โปร|คุ้ม|ถูก/.test(combined)) expanded.add('__sale__');
+
+  const scored: Array<{ p: CatalogProduct; score: number }> = [];
+  for (const p of catalogProducts) {
+    if (picked.has(p.id)) continue;
+    let score = p.inStock ? 4 : -8;
+    if (maxBudget > 0) {
+      if (p.price <= maxBudget && p.price >= maxBudget * 0.22) score += 8;
+      else if (p.price > maxBudget * 1.35) score -= 10;
+    }
+    const hay = `${p.name} ${p.categories.map((c) => c.name).join(' ')} ${p.shortDescription}`.toLowerCase();
+    for (const tok of expanded) {
+      if (tok === '__sale__') {
+        if (p.onSale) score += 9;
+        continue;
+      }
+      if (p.name.toLowerCase().includes(tok)) score += 10;
+      else if (hay.includes(tok)) score += 4;
+    }
+    if (score > 6) scored.push({ p, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  for (const { p } of scored.slice(0, 16 - picked.size)) {
+    picked.set(p.id, p);
+  }
+
+  // Fallback top flagship items if query was super generic
+  if (picked.size < 6) {
+    for (const p of catalogProducts.filter((x) => x.inStock && x.price >= 900).slice(0, 10)) {
+      if (picked.size >= 12) break;
+      picked.set(p.id, p);
+    }
+  }
+  return [...picked.values()].slice(0, 16);
+}
+
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+
+async function callGeminiConsultant(apiKey: string, systemInstruction: string, userPrompt: string): Promise<string | null> {
+  for (const model of GEMINI_MODELS) {
+    try {
+      const gRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            generationConfig: {
+              temperature: 0.45,
+              maxOutputTokens: 900
+            }
+          })
+        }
+      );
+      if (!gRes.ok) continue;
+      const gJson = (await gRes.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
+      };
+      const parts = gJson.candidates?.[0]?.content?.parts || [];
+      const text = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('')
+        .trim();
+      if (text) return text;
+    } catch {
+      // Try next fallback model
+    }
+  }
+  return null;
+}
+
 const shoppers = new Map<string, OnlineShopper>();
 const imgCache = new Map<string, { buf: Buffer; contentType: string }>();
 const MAX_CACHE = 220;
@@ -58,7 +202,7 @@ const server = http.createServer(async (req, res) => {
 
   // Optional live Gemini AI Consultant endpoint (auto-activates if GEMINI_API_KEY is set on server!)
   if (pathname === '/api/consultant' && req.method === 'POST') {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ useLocal: true }));
@@ -77,41 +221,65 @@ const server = http.createServer(async (req, res) => {
           history?: Array<{ from: string; text: string }>;
           candidates?: Array<{ id: number; name: string; price: number; inStock: boolean; shortDescription: string }>;
         };
-        const contextProducts = (candidates || [])
-          .slice(0, 12)
-          .map((p) => `- [ID:${p.id}] ${p.name} | ฿${p.price} | ${p.inStock ? 'พร้อมส่ง' : 'หมด'} | ${p.shortDescription.slice(0, 110)}`)
-          .join('\n');
         const historyText = (history || [])
           .slice(-6)
           .map((h) => `${h.from === 'user' ? 'ลูกค้า' : 'พี่บอส'}: ${h.text}`)
           .join('\n');
 
-        const prompt =
-          `คุณคือ "พี่บอส" ผู้เชี่ยวชาญอุปกรณ์สายเขียวประจำร้าน KONDEE420 3D Flagship Store ตอบภาษาไทยเป็นกันเอง กระชับ ชัดเจน ตรงคำถาม ไม่มั่วราคา\n` +
-          `สินค้าจริงในร้านที่เกี่ยวข้อง:\n${contextProducts}\n\n` +
-          `บทสนทนาก่อนหน้า:\n${historyText}\n\n` +
-          `คำถามล่าสุดของลูกค้า: ${question}\n` +
-          `ตอบให้ตรงประเด็นที่สุด (ไม่เกิน 6 บรรทัด) หากเทียบ 2 รุ่นให้เทียบข้อดี-ข้อเสียและฟันธงให้ชัด`;
+        const groundedItems = searchServerCatalog(question || '', historyText, candidates || []);
+        const contextProducts = groundedItems
+          .map(
+            (p) =>
+              `- [ID:${p.id}] ${p.name} | ราคา ฿${p.price.toLocaleString()}${
+                p.onSale && p.regularPrice > p.price ? ` (ลดจาก ฿${p.regularPrice.toLocaleString()})` : ''
+              } | ${p.inStock ? 'พร้อมส่ง' : 'สินค้าหมด'} | หมวด: ${p.categories
+                .map((c) => c.name)
+                .slice(0, 2)
+                .join(', ')} | ${p.shortDescription.slice(0, 120)}`
+          )
+          .join('\n');
 
-        const gRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-          }
-        );
-        if (!gRes.ok) {
+        const systemInstruction =
+          `คุณคือ "พี่บอส" ผู้เชี่ยวชาญแนะนำอุปกรณ์ประจำร้าน KONDEE420 3D Flagship Store\n` +
+          `กติกาสำคัญ:\n` +
+          `1. ตอบภาษาไทยเป็นธรรมชาติ เป็นกันเอง ฉลาด ตรงคำถามลูกค้าเป๊ะ (กระชับ 4-7 บรรทัด อ่านง่าย)\n` +
+          `2. อ้างอิงเฉพาะสินค้าและราคาจริงจากรายการสินค้าในร้านที่ให้เท่านั้น ห้ามแต่งชื่อสินค้าหรือมั่วราคาเด็ดขาด\n` +
+          `3. เมื่อแนะนำสินค้าตัวไหน ให้ใส่รหัส [ID:ตัวเลข] ต่อท้ายชื่อสินค้านั้นด้วย (เช่น Puffco Peak Pro [ID:1234]) เพื่อให้ระบบสร้างปุ่มนำทาง GPS 3D ไปที่ชั้นวางได้ทันที (แนะนำ 1-3 ชิ้นที่ตรงที่สุด และเลือกเฉพาะตัวที่ "พร้อมส่ง" ก่อน)\n` +
+          `4. หากลูกค้าถามเปรียบเทียบ 2 รุ่น ให้เทียบจุดเด่น ฟีลการใช้งาน การดูแลรักษา และฟันธงให้ชัดว่าใครเหมาะกับตัวไหน`;
+
+        const userPrompt =
+          `รายการสินค้าจริงในร้าน KONDEE420 ที่เกี่ยวข้อง:\n${contextProducts}\n\n` +
+          (historyText ? `บทสนทนาก่อนหน้า:\n${historyText}\n\n` : '') +
+          `คำถามล่าสุดของลูกค้า: ${question}`;
+
+        const rawReply = await callGeminiConsultant(apiKey, systemInstruction, userPrompt);
+        if (!rawReply) {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ useLocal: true }));
           return;
         }
-        const gJson = (await gRes.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const reply = gJson.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+
+        // Extract [ID:xxxx] products recommended by Gemini so the 3D store shows interactive GPS/Warp cards
+        const matchedItems: CatalogProduct[] = [];
+        const seenIds = new Set<number>();
+        for (const m of rawReply.matchAll(/\[ID:\s*(\d+)\]/gi)) {
+          const pid = Number(m[1]);
+          const prod = catalogById.get(pid);
+          if (prod && !seenIds.has(pid)) {
+            seenIds.add(pid);
+            matchedItems.push(prod);
+          }
+        }
+        const cleanReply = rawReply.replace(/\s*\[ID:\s*\d+\]/gi, '').trim();
+
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(reply ? { useLocal: false, reply } : { useLocal: true }));
+        res.end(
+          JSON.stringify({
+            useLocal: false,
+            reply: cleanReply,
+            items: matchedItems.slice(0, 3)
+          })
+        );
       } catch {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ useLocal: true }));
